@@ -1,5 +1,8 @@
 import "dotenv/config";
+import { relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
@@ -358,6 +361,13 @@ app.get("/events", (c) => {
         }
     });
 });
+
+// 9. Serve compiled Next.js static UI when built (single-service deployment)
+const webOutDir = relative(
+    process.cwd(),
+    fileURLToPath(new URL("../../web/out", import.meta.url))
+);
+app.use("/*", serveStatic({ root: webOutDir }));
 
 const server = serve({ fetch: app.fetch, port }, (info) => {
     console.log(

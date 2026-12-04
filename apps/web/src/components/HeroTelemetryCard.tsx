@@ -3,8 +3,13 @@
 import { useEffect, useState } from "react";
 import { Check, ArrowUpRight } from "lucide-react";
 
-const PROXY_URL =
-    process.env.NEXT_PUBLIC_PROXY_URL ?? "http://localhost:4000";
+function getProxyUrl(): string {
+    if (process.env.NEXT_PUBLIC_PROXY_URL) return process.env.NEXT_PUBLIC_PROXY_URL;
+    if (typeof window !== "undefined" && window.location.port === "3000") {
+        return "http://localhost:4000";
+    }
+    return "";
+}
 
 interface LiveStats {
     connected: boolean;
@@ -24,7 +29,7 @@ export function HeroTelemetryCard() {
     });
 
     useEffect(() => {
-        const source = new EventSource(`${PROXY_URL}/events`);
+        const source = new EventSource(`${getProxyUrl()}/events`);
         source.onopen = () =>
             setStats((prev) => ({ ...prev, connected: true }));
         source.onerror = () =>
@@ -48,10 +53,8 @@ export function HeroTelemetryCard() {
 
     return (
         <div className="relative mx-auto w-full max-w-md py-6 lg:mx-0">
-            {/* Subtle Apple Spectrum ambient glow behind the card */}
             <div className="pointer-events-none absolute -inset-4 rounded-full bg-gradient-to-tr from-cyan-500/15 via-violet-500/15 to-pink-500/15 blur-3xl" />
 
-            {/* Top-Right Overlapping Frosted Dark Status Pill */}
             <div className="absolute -top-1 right-0 z-20 rounded-2xl border border-white/15 bg-zinc-900/90 px-4 py-3 shadow-2xl backdrop-blur-xl sm:-right-4">
                 <p className="text-[11px] font-medium text-zinc-400">
                     Concurrency control
@@ -67,7 +70,6 @@ export function HeroTelemetryCard() {
                 </div>
             </div>
 
-            {/* Main Tilted Crisp White Card */}
             <div className="relative z-10 -rotate-2 rounded-3xl border border-black/10 bg-[#F8F8F6] p-6 text-zinc-950 shadow-[0_25px_70px_-15px_rgba(0,0,0,0.9)] transition-transform duration-300 hover:rotate-0 sm:p-7">
                 <div className="flex items-center gap-3.5">
                     <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-950 font-mono text-sm font-bold text-cyan-300">
@@ -150,7 +152,6 @@ export function HeroTelemetryCard() {
                 </div>
             </div>
 
-            {/* Bottom-Left Overlapping Spectrum Bar Card */}
             <div className="absolute -bottom-2 left-0 z-20 rounded-2xl border border-white/15 bg-zinc-900/95 px-4 py-3.5 shadow-2xl backdrop-blur-xl sm:-left-6">
                 <p className="text-[11px] font-medium text-zinc-400">
                     In-flight slots ({stats.inflight}/{stats.aimdLimit})
@@ -164,10 +165,10 @@ export function HeroTelemetryCard() {
                             key={idx}
                             style={{ height: `${height}%` }}
                             className={`w-2 rounded-sm ${idx >= 5
-                                    ? "bg-pink-400"
-                                    : idx >= 3
-                                        ? "bg-violet-400"
-                                        : "bg-cyan-400"
+                                ? "bg-pink-400"
+                                : idx >= 3
+                                    ? "bg-violet-400"
+                                    : "bg-cyan-400"
                                 }`}
                         />
                     ))}

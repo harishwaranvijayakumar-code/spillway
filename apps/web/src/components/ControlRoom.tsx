@@ -50,8 +50,13 @@ interface TelemetryPayload {
     events: TelemetryEvent[];
 }
 
-const PROXY_URL =
-    process.env.NEXT_PUBLIC_PROXY_URL ?? "http://localhost:4000";
+function getProxyUrl(): string {
+    if (process.env.NEXT_PUBLIC_PROXY_URL) return process.env.NEXT_PUBLIC_PROXY_URL;
+    if (typeof window !== "undefined" && window.location.port === "3000") {
+        return "http://localhost:4000";
+    }
+    return "";
+}
 
 export function ControlRoom() {
     const [connected, setConnected] = useState(false);
@@ -63,7 +68,7 @@ export function ControlRoom() {
     const seenIds = useRef<Set<string>>(new Set());
 
     useEffect(() => {
-        const source = new EventSource(`${PROXY_URL}/events`);
+        const source = new EventSource(`${getProxyUrl()}/events`);
 
         source.onopen = () => setConnected(true);
         source.onerror = () => setConnected(false);
@@ -113,7 +118,7 @@ export function ControlRoom() {
 
     async function updateTraffic(rps: number, durationSec = 45) {
         setRpsInput(rps);
-        await fetch(`${PROXY_URL}/admin/traffic`, {
+        await fetch(`${getProxyUrl()}/admin/traffic`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ rps, durationSec }),
@@ -122,7 +127,7 @@ export function ControlRoom() {
 
     async function updateLatency(dbLatencyMs: number) {
         setLatencyInput(dbLatencyMs);
-        await fetch(`${PROXY_URL}/admin/chaos`, {
+        await fetch(`${getProxyUrl()}/admin/chaos`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ dbLatencyMs }),
@@ -145,7 +150,7 @@ export function ControlRoom() {
         setFeed([]);
         setHistory([]);
         seenIds.current.clear();
-        await fetch(`${PROXY_URL}/admin/reset`, { method: "POST" });
+        await fetch(`${getProxyUrl()}/admin/reset`, { method: "POST" });
     }
 
     const aimdLimit = telemetry?.aimd.limit ?? 25;
@@ -154,7 +159,6 @@ export function ControlRoom() {
 
     return (
         <div className="mx-auto max-w-7xl space-y-6 px-4 py-10 sm:px-6 lg:px-8">
-            {/* Control Room Header */}
             <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/[0.08] pb-6">
                 <div>
                     <div className="flex items-center gap-2 text-xs font-medium text-cyan-400">
@@ -182,7 +186,6 @@ export function ControlRoom() {
                 </div>
             </div>
 
-            {/* KPI Strip */}
             <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
                 <div className="rounded-2xl border border-white/[0.08] bg-[#111113] p-5">
                     <div className="flex items-center justify-between text-xs text-zinc-400">
@@ -253,7 +256,6 @@ export function ControlRoom() {
                 </div>
             </section>
 
-            {/* Chaos Controls Bar */}
             <section className="rounded-2xl border border-white/[0.08] bg-[#111113] p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
                     <div>
@@ -326,7 +328,6 @@ export function ControlRoom() {
                 </div>
             </section>
 
-            {/* Priority Tier Survival Cards */}
             <section className="grid gap-4 md:grid-cols-3">
                 {(
                     [
@@ -390,7 +391,6 @@ export function ControlRoom() {
                 })}
             </section>
 
-            {/* Chart + Live Stream */}
             <section className="grid gap-6 lg:grid-cols-5">
                 <div className="lg:col-span-3">
                     <AimdChart
