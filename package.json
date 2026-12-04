@@ -1,13 +1,20 @@
 {
-  "name": "spillway",
-  "private": true,
-  "workspaces": [
-    "apps/*"
-  ],
-  "scripts": {
-    "dev:proxy": "npm --workspace=apps/proxy run dev",
-    "dev:web": "npm --workspace=apps/web run dev",
-    "typecheck": "npm --workspaces --if-present run typecheck",
-    "test": "npm --workspaces --if-present run test"
-  }
+    "name": "spillway",
+    "private": true,
+    "workspaces": [
+        "apps/*"
+    ],
+    "scripts": {
+        "dev:proxy": "npm run dev --workspace=@spillway/proxy",
+        "dev:web": "npm run dev --workspace=@spillway/web",
+        "build": "npm run build --workspace=@spillway/web",
+        "typecheck": "npm run typecheck --workspace=@spillway/proxy && npm run typecheck --workspace=@spillway/web",
+        "test": "npm run test --workspace=@spillway/proxy",
+        "benchmark": "node --import tsx experiments/run-benchmark.ts"
+    },
+    "devDependencies": {
+        "@types/node": "^22.10.0",
+        "tsx": "^4.19.2",
+        "typescript": "^5.7.2"
+    }
 }

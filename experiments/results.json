@@ -1,0 +1,63 @@
+{
+  "timestamp": "2026-12-04T06:09:31.625Z",
+  "concurrency": 48,
+  "dbPoolCapacity": 18,
+  "baseline": [
+    {
+      "tier": "CRITICAL",
+      "total": 115,
+      "admitted": 115,
+      "shed503": 0,
+      "survivalPct": 100,
+      "p50Ms": 456,
+      "p95Ms": 472
+    },
+    {
+      "tier": "STANDARD",
+      "total": 230,
+      "admitted": 230,
+      "shed503": 0,
+      "survivalPct": 100,
+      "p50Ms": 456,
+      "p95Ms": 473
+    },
+    {
+      "tier": "BACKGROUND",
+      "total": 228,
+      "admitted": 228,
+      "shed503": 0,
+      "survivalPct": 100,
+      "p50Ms": 456,
+      "p95Ms": 472
+    }
+  ],
+  "spillway": [
+    {
+      "tier": "CRITICAL",
+      "total": 2274,
+      "admitted": 1128,
+      "shed503": 1146,
+      "survivalPct": 50,
+      "p50Ms": 56,
+      "p95Ms": 156
+    },
+    {
+      "tier": "STANDARD",
+      "total": 4541,
+      "admitted": 381,
+      "shed503": 4160,
+      "survivalPct": 8,
+      "p50Ms": 57,
+      "p95Ms": 88
+    },
+    {
+      "tier": "BACKGROUND",
+      "total": 4545,
+      "admitted": 47,
+      "shed503": 4498,
+      "survivalPct": 1,
+      "p50Ms": 67,
+      "p95Ms": 117
+    }
+  ]
+}

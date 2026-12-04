@@ -75,6 +75,8 @@ const TRAFFIC_ROUTES = [
     "/api/analytics",
 ];
 
+const DB_POOL_CAPACITY = 18;
+let activeUpstreamQueries = 0;
 let latestInflight = 0;
 const recentEvents: TelemetryEvent[] = [];
 
@@ -186,21 +188,32 @@ app.post("/admin/reset", async (c) => {
     return c.json({ ok: true, instanceId, inflight: 0 });
 });
 
-// 6. Simulated upstream service
+// 6. Simulated upstream service with realistic connection-pool queueing
 app.all("/upstream/*", async (c) => {
-    const jitter = 0.8 + Math.random() * 0.4;
-    const delay = Math.round(chaosState.dbLatencyMs * jitter);
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    activeUpstreamQueries += 1;
+    try {
+        const queueDepth = Math.max(0, activeUpstreamQueries - DB_POOL_CAPACITY);
+        const queueingPenaltyMs = queueDepth * 14;
+        const jitter = 0.85 + Math.random() * 0.3;
+        const delay = Math.round(
+            chaosState.dbLatencyMs * jitter + queueingPenaltyMs
+        );
 
-    if (Math.random() < chaosState.errorRate) {
-        return c.json({ error: "Simulated upstream database failure" }, 502);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+
+        if (Math.random() < chaosState.errorRate) {
+            return c.json({ error: "Simulated upstream database failure" }, 502);
+        }
+
+        return c.json({
+            ok: true,
+            upstreamPath: c.req.path.replace("/upstream", ""),
+            simulatedDelayMs: delay,
+            queueDepth,
+        });
+    } finally {
+        activeUpstreamQueries = Math.max(0, activeUpstreamQueries - 1);
     }
-
-    return c.json({
-        ok: true,
-        upstreamPath: c.req.path.replace("/upstream", ""),
-        simulatedDelayMs: delay,
-    });
 });
 
 // 7. Protected API gateway route
