@@ -20,8 +20,8 @@ import {
 
 export interface TelemetryEvent {
     id: string;
-    instanceId: string;
     timestamp: number;
+    instanceId: string;
     path: string;
     tier: PriorityTier;
     outcome: "ADMITTED" | "SHED_503" | "UPSTREAM_ERROR";
@@ -36,7 +36,18 @@ const app = new Hono();
 const port = Number(process.env.PORT ?? 4000);
 const instanceId = process.env.INSTANCE_ID ?? `proxy-${port}`;
 
-app.use("*", cors());
+app.use(
+    "*",
+    cors({
+        origin: "*",
+        exposeHeaders: [
+            "X-Spillway-Decision",
+            "X-Spillway-Tier",
+            "X-Spillway-Instance",
+            "Retry-After",
+        ],
+    })
+);
 
 const aimd = new AimdController({
     initialLimit: 25,
@@ -50,6 +61,19 @@ const chaosState = {
     dbLatencyMs: 35,
     errorRate: 0.0,
 };
+
+const trafficState = {
+    rps: 0,
+    expiresAt: 0,
+};
+
+const TRAFFIC_ROUTES = [
+    "/api/checkout", // CRITICAL (20%)
+    "/api/feed", // STANDARD (40%)
+    "/api/feed",
+    "/api/analytics", // BACKGROUND (40%)
+    "/api/analytics",
+];
 
 let latestInflight = 0;
 const recentEvents: TelemetryEvent[] = [];
@@ -65,6 +89,21 @@ const aimdInterval = setInterval(() => {
     aimd.tick(latestInflight);
 }, 500);
 
+const trafficInterval = setInterval(() => {
+    if (trafficState.rps <= 0) return;
+    if (Date.now() > trafficState.expiresAt) {
+        trafficState.rps = 0;
+        return;
+    }
+
+    const batchCount = Math.max(1, Math.round(trafficState.rps / 10));
+    for (let i = 0; i < batchCount; i++) {
+        const route =
+            TRAFFIC_ROUTES[Math.floor(Math.random() * TRAFFIC_ROUTES.length)];
+        void app.fetch(new Request(`http://localhost:${port}${route}`));
+    }
+}, 100);
+
 // 1. Liveness check
 app.get("/health", (c) => {
     return c.json({
@@ -74,6 +113,13 @@ app.get("/health", (c) => {
         storage: getStorageMode(),
         aimd: aimd.getSnapshot(),
         chaos: chaosState,
+        traffic: {
+            rps: trafficState.rps,
+            remainingSec:
+                trafficState.rps > 0
+                    ? Math.max(0, Math.ceil((trafficState.expiresAt - Date.now()) / 1000))
+                    : 0,
+        },
     });
 });
 
@@ -106,15 +152,41 @@ app.post("/admin/chaos", async (c) => {
     return c.json({ ok: true, instanceId, chaos: chaosState });
 });
 
-// 4. Reset inflight counters and recent telemetry
+// 4. Built-in traffic generator endpoint (auto-expires after max 60s)
+app.post("/admin/traffic", async (c) => {
+    const body = await c.req.json<{ rps?: number; durationSec?: number }>();
+    if (typeof body.rps === "number") {
+        trafficState.rps = Math.max(0, Math.min(250, Math.round(body.rps)));
+        const durationSec = Math.max(5, Math.min(60, body.durationSec ?? 45));
+        trafficState.expiresAt =
+            trafficState.rps > 0 ? Date.now() + durationSec * 1000 : 0;
+    }
+    return c.json({
+        ok: true,
+        instanceId,
+        traffic: {
+            rps: trafficState.rps,
+            remainingSec:
+                trafficState.rps > 0
+                    ? Math.max(0, Math.ceil((trafficState.expiresAt - Date.now()) / 1000))
+                    : 0,
+        },
+    });
+});
+
+// 5. Reset traffic, chaos, inflight counter & event buffer
 app.post("/admin/reset", async (c) => {
+    trafficState.rps = 0;
+    trafficState.expiresAt = 0;
+    chaosState.dbLatencyMs = 35;
+    chaosState.errorRate = 0;
     await resetConcurrencySlots();
     latestInflight = 0;
     recentEvents.length = 0;
     return c.json({ ok: true, instanceId, inflight: 0 });
 });
 
-// 5. Simulated upstream service
+// 6. Simulated upstream service
 app.all("/upstream/*", async (c) => {
     const jitter = 0.8 + Math.random() * 0.4;
     const delay = Math.round(chaosState.dbLatencyMs * jitter);
@@ -131,7 +203,7 @@ app.all("/upstream/*", async (c) => {
     });
 });
 
-// 6. Protected API gateway route
+// 7. Protected API gateway route
 app.all("/api/*", async (c) => {
     const start = performance.now();
     const path = c.req.path;
@@ -151,8 +223,8 @@ app.all("/api/*", async (c) => {
 
         pushEvent({
             id: crypto.randomUUID(),
-            instanceId,
             timestamp: Date.now(),
+            instanceId,
             path,
             tier,
             outcome: "SHED_503",
@@ -197,8 +269,8 @@ app.all("/api/*", async (c) => {
         const outcome = upstreamRes.ok ? "ADMITTED" : "UPSTREAM_ERROR";
         pushEvent({
             id: crypto.randomUUID(),
-            instanceId,
             timestamp: Date.now(),
+            instanceId,
             path,
             tier,
             outcome,
@@ -233,7 +305,7 @@ app.all("/api/*", async (c) => {
     }
 });
 
-// 7. Server-Sent Events telemetry stream
+// 8. Server-Sent Events telemetry stream
 app.get("/events", (c) => {
     return streamSSE(c, async (stream) => {
         let lastSentTimestamp = 0;
@@ -249,11 +321,21 @@ app.get("/events", (c) => {
             await stream.writeSSE({
                 event: "telemetry",
                 data: JSON.stringify({
-                    instanceId,
                     timestamp: Date.now(),
+                    instanceId,
                     inflight: latestInflight,
                     aimd: aimd.getSnapshot(),
                     chaos: chaosState,
+                    traffic: {
+                        rps: trafficState.rps,
+                        remainingSec:
+                            trafficState.rps > 0
+                                ? Math.max(
+                                    0,
+                                    Math.ceil((trafficState.expiresAt - Date.now()) / 1000)
+                                )
+                                : 0,
+                    },
                     storage: getStorageMode(),
                     events: freshEvents.slice(-25),
                 }),
@@ -272,6 +354,7 @@ const server = serve({ fetch: app.fetch, port }, (info) => {
 
 process.on("SIGINT", () => {
     clearInterval(aimdInterval);
+    clearInterval(trafficInterval);
     server.close();
     process.exit(0);
 });
