@@ -1,0 +1,10 @@
+{
+    "editor.formatOnSave": true,
+    "files.eol": "\n",
+    "js/ts.tsdk.path": "node_modules/typescript/lib",
+    "search.exclude": {
+        "**/node_modules": true,
+        "**/.next": true,
+        "**/dist": true
+    }
+}

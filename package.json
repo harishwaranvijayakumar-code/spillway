@@ -1,0 +1,13 @@
+{
+  "name": "spillway",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:proxy": "npm --workspace=apps/proxy run dev",
+    "dev:web": "npm --workspace=apps/web run dev",
+    "typecheck": "npm --workspaces --if-present run typecheck",
+    "test": "npm --workspaces --if-present run test"
+  }
+}
