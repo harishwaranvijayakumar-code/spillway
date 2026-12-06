@@ -1,117 +1,54 @@
-# Spillway
+# Spillway · [Try Spillway](https://spillway.onrender.com)
 
-**Adaptive API traffic shield with priority-based load shedding, atomic Redis Lua concurrency metering, and AIMD feedback control.**
+[![Spillway CI](https://img.shields.io/github/actions/workflow/status/harishwaranvijayakumar-code/spillway/ci.yml?style=for-the-badge&label=Spillway%20CI)](https://github.com/harishwaranvijayakumar-code/spillway/actions/workflows/ci.yml)
+[![Node.js](https://img.shields.io/badge/Node.js-22-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Proxy](https://img.shields.io/badge/Proxy-Hono-E36002?style=for-the-badge&logo=hono&logoColor=white)](https://hono.dev/)
+[![Control Room](https://img.shields.io/badge/Control%20Room-Next.js%2015-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![State](https://img.shields.io/badge/State-Upstash%20Redis%20Lua-00E9A3?style=for-the-badge&logo=redis&logoColor=black)](https://upstash.com/)
 
-[![Spillway CI](https://github.com/harishwaranvijayakumar-code/spillway/actions/workflows/ci.yml/badge.svg)](https://github.com/harishwaranvijayakumar-code/spillway/actions/workflows/ci.yml)
-![Node.js 22](https://img.shields.io/badge/Node.js-22-339933?logo=nodedotjs&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
-![Hono](https://img.shields.io/badge/Proxy-Hono-E36002?logo=hono&logoColor=white)
-![Next.js 15](https://img.shields.io/badge/Control_Room-Next.js_15-000000?logo=nextdotjs&logoColor=white)
-![Upstash Redis](https://img.shields.io/badge/State-Upstash_Redis_Lua-00E9A3?logo=redis&logoColor=black)
+**Spillway** is an adaptive edge traffic shield that protects latency-sensitive backend endpoints under contention through nested priority load shedding, 500 ms `p95`-driven AIMD concurrency control, and single-roundtrip Upstash Redis Lua slot metering. Paired with a Next.js 15 Chaos Control Room (`/control-room`) streaming live telemetry over Server-Sent Events (`/events`), it prevents queue collapse when downstream connection pools saturate.
 
-* **Live Product Showcase:** `https://spillway.onrender.com/`
-* **Interactive Chaos Control Room:** `https://spillway.onrender.com/control-room`
-
----
-
-## Table of Contents
-
-1. [Why Spillway Exists](#why-spillway-exists)
-2. [System Architecture](#system-architecture)
-3. [Core Mechanisms](#core-mechanisms)
-4. [Controlled Surge Benchmark](#controlled-surge-benchmark)
-5. [Chaos Control Room & Telemetry](#chaos-control-room--telemetry)
-6. [HTTP API & Headers Reference](#http-api--headers-reference)
-7. [Repository Structure](#repository-structure)
-8. [Local Development & Testing](#local-development--testing)
-9. [Production Deployment](#production-deployment)
+> **Interactive Control Room:** Explore live dual-axis AIMD telemetry, request stream decisions, and one-click chaos injections at `https://spillway.onrender.com/control-room`.
 
 ---
 
-## Why Spillway Exists
+## 1. Problem Formulation: Priority Inversion & Queue Collapse
 
-Traditional static rate limiters assume backend capacity is constant. In production, capacity drops dynamically whenever downstream databases slow down, connection pools saturate, or traffic spikes unexpectedly.
+Static rate limiters treat backend service capacity as a fixed constant, ignoring real-time degradation in downstream databases, connection pools, or upstream workers. By Little's Law ($L = \lambda W$), when service time $W$ rises during a traffic burst or database slowdown, queue occupancy $L$ expands proportionally and inflates tail latency across every caller.
 
-Under standard FIFO queueing (governed by Little's Law, $L = \lambda W$), a sudden flash-sale surge or slow query causes high-volume, non-essential endpoints (analytics, recommendations) to occupy all available worker connections. Revenue-critical endpoints (`/api/checkout`, `/api/pay`) then queue behind background work, causing tail latency to spike and triggering cascading client retries.
+Under an unprotected first-in, first-out (FIFO) queue, high-volume background or analytical endpoints (`/api/analytics/*`, `/api/recommendations/*`) consume shared worker and database connections alongside revenue-critical paths (`/api/checkout/*`, `/api/pay/*`). Critical checkouts stall behind non-essential traffic, driving client timeouts and retry storms.
 
-**Spillway** solves this at the reverse-proxy boundary by combining three production resilience patterns:
+Spillway enforces admission control at the Hono reverse-proxy boundary before requests reach `/upstream/*`:
 
-1. **Nested Priority Load Shedding** (inspired by Stripe & Netflix) — isolates critical paths from low-priority traffic before downstream pools saturate.
-2. **AIMD Adaptive Concurrency Control** (inspired by Netflix Concurrency Limits & TCP congestion control) — dynamically discovers safe concurrency ceilings from live p95 latency without static thresholds.
-3. **Atomic Distributed Slot Metering** (inspired by Discord & Segment) — enforces exact global concurrency limits across multiple stateless proxy instances via single-roundtrip Upstash Redis Lua scripts.
-
----
-
-## System Architecture
-
-```text
-                         Incoming Client Requests
-                                    │
-                                    ▼
-┌───────────────────────────────────────────────────────────────────────┐
-│ Spillway Edge Gateway (Hono + TypeScript)                             │
-│                                                                       │
-│  1. Priority Classifier (src/classifier.ts)                           │
-│     ├─ CRITICAL   (/api/checkout, /api/pay)  ──► 100% of AIMD limit   │
-│     ├─ STANDARD   (/api/feed, default)       ──►  85% of AIMD limit   │
-│     └─ BACKGROUND (/api/analytics, /recs)    ──►  65% of AIMD limit   │
-│                                                                       │
-│  2. Atomic Slot Metering (src/redis.ts)                               │
-│     └─ Upstash Redis Lua EVALSHA (INCR + 30s EXPIRE lease)            │
-│        └─ Automatic in-memory fallback when Redis is unconfigured     │
-│                                                                       │
-│  3. AIMD Feedback Controller (src/aimd.ts · 500ms tick)               │
-│     ├─ Rolling p95 < 150ms & util ≥ 50% ──► +1 slot (Additive)        │
-│     └─ Rolling p95 ≥ 150ms              ──► ×0.7 (Multiplicative)     │
-└──────────────────┬───────────────────────────────────┬────────────────┘
-                   │ Slot Admitted                     │ Over Tier Band
-                   ▼                                   ▼
-      Upstream Service (/upstream/*)         Fast-Fail Edge Rejection
-      (Bounded DB Connection Pool)           HTTP 503 + Retry-After: 2
-                   │                                   │
-                   └─────────────────┬─────────────────┘
-                                     ▼
-                    Live SSE Stream (GET /events · 250ms)
-                                     │
-                                     ▼
-               Next.js 15 Chaos Control Room (/control-room)
-```
-
-### Request Lifecycle
-
-1. **Classify:** Every `/api/*` request is mapped to `CRITICAL`, `STANDARD`, or `BACKGROUND` via route prefix rules or an explicit `X-Priority` header.
-2. **Compute Band Ceiling:** The controller multiplies the current global AIMD concurrency limit by the tier's reservation ratio (`1.0`, `0.85`, or `0.65`).
-3. **Atomic Acquire:** Spillway executes an atomic Lua `EVALSHA` script against Redis (`spillway:inflight`). If `current_inflight >= tier_limit`, the request is immediately rejected with `HTTP 503` and `Retry-After: 2` before touching the upstream service.
-4. **Proxy & Measure:** Admitted requests forward to the upstream service. Round-trip latency is recorded into the current 500 ms AIMD sampling window, and the Redis slot is guaranteed to release in a `finally` block.
+1. **Nested Priority Load Shedding:** Reserves concurrency headroom for `CRITICAL` traffic while shedding `BACKGROUND` and `STANDARD` requests early under saturation.
+2. **Closed-Loop AIMD Concurrency Control:** Adjusts the global concurrency ceiling every **500 ms** using rolling `p95` latency feedback rather than static thresholds.
+3. **Atomic Distributed Slot Metering:** Coordinates global in-flight slot counts across proxy instances via single-roundtrip Redis Lua scripts (`EVALSHA`), with lease expiration and a deterministic `memory-fallback` mode when Redis credentials are omitted.
 
 ---
 
-## Core Mechanisms
+## 2. Core Mechanisms & Mathematical Model
 
-### 1. Nested Priority Bands (`apps/proxy/src/classifier.ts`)
+### Nested Priority Bands (`apps/proxy/src/classifier.ts`)
+Spillway applies **nested capacity ceilings** rather than rigid static partitions so idle capacity remains usable during normal load while shedding lower-priority tiers first during congestion:
 
-Instead of hard-partitioning capacity (which wastes idle slots during normal traffic), Spillway uses **nested saturation thresholds**:
-
-| Priority Tier | Default Route Matchers | Capacity Band | Example Ceiling (`AIMD = 25`) | Behavior Under Congestion |
+| Priority Tier | Default Route Matchers | Capacity Share | Ceiling at `AIMD = 25` | Shedding Order |
 | :--- | :--- | :---: | :---: | :--- |
-| **`CRITICAL`** | `/api/checkout/*`, `/api/pay/*` | **100%** | `25` slots | Protected until total system saturation |
-| **`STANDARD`** | `/api/feed/*`, all other `/api/*` | **85%** | `21` slots | Sheds when utilization exceeds 85% |
-| **`BACKGROUND`** | `/api/analytics/*`, `/api/recommendations/*` | **65%** | `16` slots | Sheds first at 65% to preserve headroom |
+| `CRITICAL` | `/api/checkout/*`, `/api/pay/*` | **100%** | `25` slots | Last to shed; protected until full ceiling saturation |
+| `STANDARD` | `/api/feed/*`, remaining `/api/*` | **85%** | `21` slots | Sheds once active slots reach 85% of the AIMD limit |
+| `BACKGROUND` | `/api/analytics/*`, `/api/recommendations/*` | **65%** | `16` slots | First to shed at 65% to preserve pool headroom |
 
-Callers can override route-based classification per request using the `X-Priority` header (`CRITICAL`, `STANDARD`, or `BACKGROUND`).
+Requests may supply an explicit `X-Priority` header (`CRITICAL`, `STANDARD`, or `BACKGROUND`) to override route-based classification.
 
-### 2. AIMD Adaptive Concurrency Loop (`apps/proxy/src/aimd.ts`)
+### AIMD Adaptive Concurrency Loop (`apps/proxy/src/aimd.ts`)
+Every **500 ms**, `AimdController.tick()` evaluates the rolling 95th-percentile latency (`p95`) across requests completed in that window against a `150 ms` target (`initialLimit = 25`, `minLimit = 5`, `maxLimit = 100`, `decreaseFactor = 0.7`):
 
-Every **500 ms**, `AimdController.tick()` computes the 95th-percentile latency (`p95`) of all requests completed during that window:
+$$\text{limit}_{t+1} = \begin{cases} \max(\text{minLimit},\ \lfloor \text{limit}_t \times 0.7 \rfloor) & \text{if } p_{95} \ge 150\text{ ms} \\ \min(\text{maxLimit},\ \text{limit}_t + 1) & \text{if } p_{95} < 150\text{ ms and } \text{inflight} \ge 0.5 \times \text{limit}_t \\ \text{limit}_t & \text{otherwise} \end{cases}$$
 
-$$\text{limit}_{t+1} = \begin{cases} \max\left(\text{minLimit},\ \lfloor \text{limit}_t \times 0.7 \rfloor\right) & \text{if } p_{95} \ge 150\text{ ms} \\ \min\left(\text{maxLimit},\ \text{limit}_t + 1\right) & \text{if } p_{95} < 150\text{ ms and } \text{inflight} \ge 0.5 \times \text{limit}_t \\ \text{limit}_t & \text{otherwise} \end{cases}$$
+Additive probing (`+1` slot) requires active utilization at or above **50%** (`inflight >= 0.5 * limit`), preventing artificial ceiling inflation during quiet intervals ahead of a sudden spike.
 
-* **Bounds:** `initialLimit = 25`, `minLimit = 5`, `maxLimit = 100`, `targetLatencyMs = 150`, `decreaseFactor = 0.7`.
-* **Idle-Guard:** Additive probing only occurs when utilization is at or above 50%, preventing the limit from drifting upward during quiet periods and over-admitting the first burst of a traffic spike.
-
-### 3. Atomic Redis Lua Metering & Crash Safety (`apps/proxy/src/redis.ts`)
-
-When multiple proxy nodes share an upstream database, local in-memory counters drift out of sync. Spillway coordinates global concurrency in a single atomic Redis roundtrip:
+### Atomic Redis Lua Metering & Crash Safety (`apps/proxy/src/redis.ts`)
+Spillway meters global concurrency in `spillway:inflight` using an atomic Lua script executed via `EVALSHA`:
 
 ```lua
 local current = tonumber(redis.call("GET", KEYS[1]) or "0")
@@ -124,18 +61,75 @@ redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2]))
 return {1, updated}
 ```
 
-* **Crash-Safe Leases:** Every slot acquisition refreshes a **30-second TTL** (`ARGV[2] = "30"`) on `spillway:inflight`. If a proxy process crashes mid-request before executing `RELEASE_SLOT_LUA`, Redis automatically reclaims the key so capacity never permanently leaks.
-* **Zero-Config Fallback:** If `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are unset, Spillway transparently switches to `memory-fallback` mode for deterministic local development and CI testing.
+* **TTL Lease Reclamation:** Each slot acquisition sets a **30-second** expiration (`ARGV[2] = "30"`). If a proxy worker crashes before releasing a slot in its `finally` block, Redis automatically reclaims the expired lease instead of permanently stranding capacity.
+* **Local Fallback:** When `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are unset, Spillway runs in `memory-fallback` mode for zero-setup local runs and CI tests.
 
 ---
 
-## Controlled Surge Benchmark
+## 3. System Architecture & Repository Layout
 
-To validate Spillway under realistic database saturation, `experiments/run-benchmark.ts` models an upstream service backed by a finite **18-connection database pool** (`DB_POOL_CAPACITY = 18`, baseline query latency `35 ms ± 15%`, plus `14 ms` queueing penalty per request exceeding pool capacity).
+```mermaid
+flowchart TD
+    Client["Incoming Client Requests (/api/*)"] --> Classifier["Priority Classifier (classifier.ts)<br/>CRITICAL 100% · STANDARD 85% · BACKGROUND 65%"]
+    Classifier --> Redis["Atomic Slot Meter (redis.ts)<br/>Upstash Redis Lua EVALSHA + 30s TTL<br/>(or memory-fallback)"]
+    AIMD["AIMD Feedback Loop (aimd.ts · 500ms tick)<br/>p95 >= 150ms -> x0.7 | p95 < 150ms & util >= 50% -> +1"] -.-> Redis
 
-**Workload:** 48 concurrent workers firing a continuous 5-second burst across a mixed traffic profile (`20% CRITICAL`, `40% STANDARD`, `40% BACKGROUND`).
+    Redis -->|"Slot Admitted"| Upstream["Upstream Service (/upstream/*)<br/>Bounded DB Connection Pool"]
+    Redis -->|"Over Tier Ceiling"| Shed["Edge Shed Response<br/>HTTP 503 + Retry-After: 2"]
 
-| Mode | Priority Tier | Total Requests | Admitted (`200`) | Shed (`503`) | Survival Rate | p50 Latency | p95 Latency |
+    Upstream --> Release["Latency Sample + Slot Release (finally)"]
+    Release --> Redis
+    Release --> SSE["SSE Telemetry Stream<br/>GET /events (250ms cadence)"]
+    Shed --> SSE
+    SSE --> UI["Next.js 15 Chaos Control Room<br/>(/control-room)"]
+```
+
+### Repository Layout
+
+```text
+spillway/
+├── .github/workflows/ci.yml              # CI pipeline: typecheck, unit/concurrency tests, build
+├── apps/
+│   ├── proxy/
+│   │   ├── src/
+│   │   │   ├── index.ts                  # Hono gateway, SSE stream, chaos/traffic endpoints, static host
+│   │   │   ├── classifier.ts             # Route/header priority classification & tier ceilings
+│   │   │   ├── aimd.ts                   # 500ms p95-driven AIMD concurrency controller
+│   │   │   ├── redis.ts                  # Upstash Redis Lua scripts & in-memory fallback
+│   │   │   ├── classifier.test.ts        # Classification & nested band unit tests
+│   │   │   ├── aimd.test.ts              # AIMD probing & multiplicative backoff unit tests
+│   │   │   └── concurrency.test.ts       # Concurrent burst slot-bounding & release tests
+│   │   ├── .env.example
+│   │   ├── package.json
+│   │   └── tsconfig.json
+│   └── web/
+│       ├── src/
+│       │   ├── app/
+│       │   │   ├── page.tsx              # Showcase landing page with live SSE telemetry card
+│       │   │   ├── control-room/page.tsx # Interactive Chaos Control Room route
+│       │   │   ├── layout.tsx
+│       │   │   └── globals.css
+│       │   └── components/
+│       │       ├── Navbar.tsx
+│       │       ├── HeroTelemetryCard.tsx
+│       │       ├── ControlRoom.tsx
+│       │       └── AimdChart.tsx         # Dual-axis SVG chart (AIMD ceiling & inflight vs. p95)
+│       ├── next.config.ts                # Static export (output: "export") for single-service bundle
+│       └── package.json
+├── experiments/
+│   ├── run-benchmark.ts                  # 48-worker FIFO vs. Spillway surge harness
+│   └── results.json                      # Recorded benchmark metrics
+├── package.json                          # npm workspaces root scripts
+└── tsconfig.json
+```
+
+---
+
+## 4. Controlled Surge Benchmark
+
+`experiments/run-benchmark.ts` evaluates Spillway against an unprotected FIFO baseline using **48 concurrent workers** over a **5-second** burst (`20% CRITICAL`, `40% STANDARD`, `40% BACKGROUND`) against a simulated upstream backed by an **18-connection database pool** (`35 ms ± 15%` query time plus `14 ms` queueing delay per request exceeding pool capacity):
+
+| Mode | Priority Tier | Total | Admitted (`200`) | Shed (`503`) | Survival | `p50` | `p95` |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Unprotected FIFO** | `CRITICAL` | 115 | 115 | 0 | 100% | 456 ms | 472 ms |
 | **Unprotected FIFO** | `STANDARD` | 230 | 230 | 0 | 100% | 456 ms | 473 ms |
@@ -144,147 +138,67 @@ To validate Spillway under realistic database saturation, `experiments/run-bench
 | **Spillway Shield** | `STANDARD` | 4,541 | 381 | 4,160 | 8% | 57 ms | 88 ms |
 | **Spillway Shield** | `BACKGROUND` | 4,545 | 47 | 4,498 | 1% | 67 ms | 117 ms |
 
-### Key Findings
-
-* **88% Reduction in Median Checkout Latency:** `CRITICAL` `/checkout` p50 latency dropped from **456 ms** (FIFO queue collapse) to **56 ms**.
-* **3× Lower Tail Latency:** `CRITICAL` p95 latency improved from **472 ms** to **156 ms**, tracking right along the 150 ms AIMD target.
-* **9.8× Higher Critical Throughput:** By shedding 99% of `BACKGROUND` analytics requests at the edge in `< 1 ms`, Spillway completed **1,128** critical checkouts in 5 seconds versus **115** under unprotected FIFO queueing.
-
----
-
-## Chaos Control Room & Telemetry
-
-The Next.js 15 Control Room (`/control-room`) subscribes to `GET /events` over **Server-Sent Events (SSE)** (`250 ms` cadence) and renders:
-
-* **Live AIMD Dual-Axis Chart:** Plots the adaptive concurrency ceiling, active in-flight slots, and upstream p95 latency against the 150 ms threshold in real time.
-* **One-Click Chaos Scenarios:**
-  * **Flash Sale Spike (`220 req/s`):** Launches a 20-second mixed-tier surge (`120 ms` DB latency) demonstrating immediate `BACKGROUND` shedding while `CRITICAL` stays green.
-  * **DB Slowdown (`380 ms`):** Injects downstream database degradation (`90 req/s`) to trigger multiplicative AIMD backoff (`25 → 17 → 11` slots).
-* **Priority Survival Cards & Request Stream:** Live admission ratios and per-request decision badges (`200 OK` vs. `503 SHED`).
+### Empirical Takeaways
+* **88% Lower Critical `p50` Latency:** Shedding non-essential load at the edge reduced `CRITICAL` median latency from **456 ms** to **56 ms**.
+* **67% Lower Critical `p95` Latency:** Tail latency for `CRITICAL` traffic fell from **472 ms** to **156 ms**, tracking closely to the `150 ms` AIMD latency target.
+* **9.8x Critical Throughput Gain:** Completed `CRITICAL` requests rose from **115** under FIFO queue contention to **1,128** under Spillway while shedding 99% of `BACKGROUND` load (`4,498` of `4,545` shed).
 
 ---
 
-## HTTP API & Headers Reference
+## 5. HTTP API, Control Room & Diagnostic Headers
 
-### Endpoints
+### Control Room & HTTP Endpoints
+The Next.js 15 Control Room (`/control-room`) consumes `GET /events` (`text/event-stream`, emitted every `250 ms`), plots AIMD limit, active inflight slots, and rolling `p95` latency on a dual-axis SVG chart, and provides preset chaos triggers including **Flash Sale Spike** (`220 req/s` for 20s with `120 ms` DB latency) and **DB Slowdown** (`380 ms` DB latency at `90 req/s`):
 
-| Method | Path | Description |
+| Method | Path | Function |
 | :--- | :--- | :--- |
-| `ALL` | `/api/*` | Protected gateway route. Classifies priority, meters concurrency via Redis Lua, and proxies to `/upstream/*`. |
-| `GET` | `/events` | Server-Sent Events (`text/event-stream`) telemetry feed emitting `telemetry` JSON frames every `250 ms`. |
-| `GET` | `/health` | Liveness probe returning `instanceId`, storage backend (`upstash-redis` or `memory-fallback`), AIMD state, and chaos settings. |
-| `GET` | `/ready` | Readiness probe executing a live Redis `PING` check (`200` when healthy, `503` if Redis is unreachable). |
-| `POST` | `/admin/chaos` | Dynamically update simulated upstream `dbLatencyMs` (`0–5000`) and `errorRate` (`0.0–1.0`). |
-| `POST` | `/admin/traffic` | Start or stop the built-in load generator (`rps`: `0–250`, `durationSec`: `5–60`, auto-expires for quota safety). |
-| `POST` | `/admin/reset` | Stop simulated traffic, restore default latency (`35 ms`), clear the event buffer, and delete `spillway:inflight`. |
+| `ALL` | `/api/*` | Classifies tier, acquires a Redis/memory slot lease, and proxies to `/upstream/*`. |
+| `GET` | `/events` | Streams `telemetry` SSE frames every `250 ms`. |
+| `GET` | `/health` | Returns `instanceId`, active storage backend (`upstash-redis` or `memory-fallback`), AIMD state, and chaos config. |
+| `GET` | `/ready` | Executes a live Redis `PING` check (`200` when healthy, `503` when Redis is unreachable). |
+| `POST` | `/admin/chaos` | Updates simulated upstream `dbLatencyMs` (`0–5000`) and `errorRate` (`0.0–1.0`). |
+| `POST` | `/admin/traffic` | Starts or stops a time-bounded internal load generator (`rps`: `0–250`, `durationSec`: `5–60`). |
+| `POST` | `/admin/reset` | Halts synthetic traffic, restores `35 ms` baseline latency, clears event history, and resets `spillway:inflight`. |
 
-### Diagnostic Headers
-
-Every response from `/api/*` includes edge decision metadata:
+### Response Headers
+Every `/api/*` response attaches routing and shed diagnostics:
 
 ```http
 X-Spillway-Decision: ADMITTED | SHED
 X-Spillway-Tier: CRITICAL | STANDARD | BACKGROUND
 X-Spillway-Instance: spillway-prod-1
-Retry-After: 2   # Included on HTTP 503 shed responses
+Retry-After: 2
 ```
 
 ---
 
-## Repository Structure
+## 6. Local Development & Render Deployment
 
-```text
-spillway/
-├── .github/workflows/ci.yml           # GitHub Actions CI (typecheck, unit tests, production build)
-├── apps/
-│   ├── proxy/                         # Hono + Node.js edge gateway & static host
-│   │   ├── src/
-│   │   │   ├── index.ts               # Gateway routes, SSE stream, chaos/load drivers & static serving
-│   │   │   ├── classifier.ts          # Priority classification & nested band computation
-│   │   │   ├── aimd.ts                # 500ms closed-loop p95 AIMD controller
-│   │   │   ├── redis.ts               # Atomic Upstash Redis Lua scripts + memory fallback
-│   │   │   ├── classifier.test.ts     # Unit tests for path/header classification & band ceilings
-│   │   │   ├── aimd.test.ts           # Unit tests for additive probing & multiplicative backoff
-│   │   │   └── concurrency.test.ts    # Concurrent burst slot-bounding & release tests
-│   │   ├── .env.example
-│   │   ├── package.json
-│   │   └── tsconfig.json
-│   └── web/                           # Next.js 15 + Tailwind CSS v4 frontend
-│       ├── src/
-│       │   ├── app/
-│       │   │   ├── page.tsx           # Editorial showcase with live floating SSE telemetry card
-│       │   │   ├── control-room/page.tsx # Interactive Chaos Control Room
-│       │   │   ├── layout.tsx
-│       │   │   └── globals.css
-│       │   └── components/
-│       │       ├── Navbar.tsx
-│       │       ├── HeroTelemetryCard.tsx
-│       │       ├── ControlRoom.tsx
-│       │       └── AimdChart.tsx      # Real-time SVG dual-axis AIMD vs. p95 chart
-│       ├── next.config.ts             # Static export (`output: "export"`) for single-service hosting
-│       └── package.json
-├── experiments/
-│   ├── run-benchmark.ts               # Reproducible 48-worker surge benchmark (FIFO vs. Spillway)
-│   └── results.json                   # Structured JSON output from the benchmark run
-├── package.json                       # npm workspaces root scripts
-└── tsconfig.json
-```
-
----
-
-## Local Development & Testing
-
-### 1. Install Dependencies
+### Local Setup & Verification
 
 ```bash
 git clone [https://github.com/harishwaranvijayakumar-code/spillway.git](https://github.com/harishwaranvijayakumar-code/spillway.git)
 cd spillway
 npm install
-```
 
-### 2. Configure Environment (Optional)
-
-Spillway runs out of the box using `memory-fallback`. To enable distributed Upstash Redis Lua metering locally:
-
-```bash
+# Optional: configure Upstash Redis Lua credentials in apps/proxy/.env
 cp apps/proxy/.env.example apps/proxy/.env
-```
 
-Add your Upstash REST credentials (without quotes) to `apps/proxy/.env`:
-
-```env
-PORT=4000
-UPSTASH_REDIS_REST_URL=[https://your-endpoint.upstash.io](https://your-endpoint.upstash.io)
-UPSTASH_REDIS_REST_TOKEN=your-token
-```
-
-### 3. Run Locally
-
-Start the Hono proxy (`http://localhost:4000`) and Next.js frontend (`http://localhost:3000`) in separate terminals:
-
-```bash
+# Run Hono proxy (:4000) and Next.js frontend (:3000) in separate terminals
 npm run dev:proxy
 npm run dev:web
 ```
 
-### 4. Run Automated Tests & Surge Benchmark
+Run typechecks, unit/concurrency tests (`node:test`), and the 48-worker benchmark:
 
 ```bash
-# Typecheck both workspaces
 npm run typecheck
-
-# Run unit & burst concurrency tests (node:test)
 npm test
-
-# Reproduce the 48-worker FIFO vs. Spillway benchmark
 npm run benchmark
 ```
 
----
-
-## Production Deployment
-
-Spillway compiles the Next.js frontend as a static bundle (`apps/web/out`) and serves it directly from the Hono Node.js server, allowing full-stack deployment on a single Render Web Service with zero cross-origin overhead:
+### Production Deployment (Render)
+Spillway exports the Next.js app into `apps/web/out` and serves static assets directly from the Hono Node.js process on a single Render Web Service:
 
 * **Build Command:** `npm ci && npm run build`
 * **Start Command:** `npm run start --workspace=@spillway/proxy`
